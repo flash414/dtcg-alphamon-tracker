@@ -160,30 +160,14 @@
     .status-tag { font-weight: bold; color: var(--muted); }
     .card.owned .status-tag { color: var(--green); }
     .card-title { font-weight: 600; font-size: 0.95rem; margin-bottom: 4px; }
-    .card-meta { font-size: 0.8rem; color: var(--muted); margin-bottom: 8px; }
-    .card-actions {
-      margin-top: auto;
-      display: flex;
-      gap: 6px;
-    }
-    .mini-btn {
-      padding: 5px 8px;
-      font-size: 0.76rem;
-      border-radius: 6px;
-      flex: 1;
-    }
-    .storage-note {
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin-top: 8px;
-    }
+    .card-meta { font-size: 0.8rem; color: var(--muted); }
   </style>
 </head>
 <body>
 <div class="container">
   <header>
     <h1>DTCG 阿爾法獸 ＆ 阿爾法獸：王龍劍 收藏圖鑑</h1>
-    <div class="subtitle">預設載入 <code>images/&lt;id&gt;.webp</code> 內建卡圖；點擊卡片切換「已擁有 / 未擁有」，也可點「換圖」在本機暫存覆蓋圖並匯出備份。</div>
+    <div class="subtitle">預設載入 <code>images/&lt;id&gt;.png</code> 內建卡圖；點擊卡片切換「已擁有 / 未擁有」，進度會自動儲存在瀏覽器本機，也可匯出/匯入備份。</div>
 
     <div class="stats-grid">
       <div class="stat-box">
@@ -202,7 +186,6 @@
     <div class="progress-bar-bg">
       <div class="progress-bar-fill" id="progressBar"></div>
     </div>
-    <div class="storage-note" id="storageNote">本機儲存用量計算中...</div>
   </header>
 
   <div class="controls">
@@ -222,11 +205,9 @@
 
     <div class="btn-group">
       <button onclick="copyMissingList()">複製缺卡清單</button>
-      <button onclick="exportFullBackup()">匯出完整備份</button>
-      <button onclick="triggerImportFile()">匯入備份</button>
-      <button onclick="resetCustomImages()">清除自訂換圖</button>
+      <button onclick="exportBackup()">匯出進度備份</button>
+      <button onclick="triggerImportFile()">匯入進度備份</button>
       <input type="file" id="importFileInput" accept="application/json" style="display:none" />
-      <input type="file" id="cardImageInput" accept="image/*" style="display:none" />
     </div>
   </div>
 
@@ -237,7 +218,7 @@
   const IMAGE_BASE_DIR = "images";
   const IMAGE_EXT = "png";
 
-  const DEFAULT_CARDS = [
+  const CARDS = [
     { id: "BT6-111", cardNo: "BT6-111", name: "阿爾法獸 (普通版)", form: "阿爾法獸", set: "BT-06 雙重鑽石", rarity: "SEC", highRarity: false },
     { id: "BT6-111_P1", cardNo: "BT6-111", name: "阿爾法獸 (異畫)", form: "阿爾法獸", set: "BT-06 雙重鑽石", rarity: "SEC-P", highRarity: true },
     { id: "BT6-111_P2", cardNo: "BT6-111", name: "阿爾法獸 (黑金異畫)", form: "阿爾法獸", set: "BT-10 交叉邂逅", rarity: "SEC-P2", highRarity: true },
@@ -274,8 +255,10 @@
   ];
 
   const OWNED_KEY = "dtcg_alphamon_collection_v1";
-  const CUSTOM_IMAGES_KEY = "dtcg_alphamon_custom_images_v1";
-  const LEGACY_CARDS_KEY = "dtcg_alphamon_cards_v2";
+
+  // 清除舊版本機圖片快取，避免殘留覆蓋圖或佔用空間
+  localStorage.removeItem("dtcg_alphamon_custom_images_v1");
+  localStorage.removeItem("dtcg_alphamon_cards_v2");
 
   function safeParse(raw, fallback) {
     try {
@@ -285,65 +268,13 @@
     }
   }
 
-  function getDefaultImageUrl(cardId) {
-    return `${IMAGE_BASE_DIR}/${cardId}.${IMAGE_EXT}`;
-  }
-
   let ownedSet = new Set(safeParse(localStorage.getItem(OWNED_KEY), []));
-  let customImages = safeParse(localStorage.getItem(CUSTOM_IMAGES_KEY), {});
-
-  // 相容舊版 v2 備份：若曾存過 data: 圖片則遷移至 customImages，並移除舊的大包快取避免蓋掉 GitHub Pages 新圖
-  const legacyCards = safeParse(localStorage.getItem(LEGACY_CARDS_KEY), null);
-  if (Array.isArray(legacyCards)) {
-    legacyCards.forEach(c => {
-      if (c && c.id && typeof c.image === "string" && c.image.startsWith("data:") && !customImages[c.id]) {
-        customImages[c.id] = c.image;
-      }
-    });
-    localStorage.removeItem(LEGACY_CARDS_KEY);
-  }
-
-  function buildCardsData() {
-    return DEFAULT_CARDS.map(card => ({
-      ...card,
-      image: customImages[card.id] || getDefaultImageUrl(card.id),
-      isCustomImage: Boolean(customImages[card.id])
-    }));
-  }
-
-  let cardsData = buildCardsData();
-
   let currentForm = "ALL";
   let currentStatus = "ALL";
   let searchQuery = "";
-  let pendingImageCardId = null;
-
-  function escapeAttr(str) {
-    return String(str)
-      .replaceAll("&", "&amp;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;");
-  }
 
   function save() {
-    try {
-      localStorage.setItem(OWNED_KEY, JSON.stringify([...ownedSet]));
-      localStorage.setItem(CUSTOM_IMAGES_KEY, JSON.stringify(customImages));
-      cardsData = buildCardsData();
-      updateStorageNote();
-    } catch (e) {
-      alert("儲存空間已滿（localStorage 上限約 5–10MB）。建議清除部分自訂換圖或匯出備份。");
-    }
-  }
-
-  function updateStorageNote() {
-    const raw = (localStorage.getItem(OWNED_KEY) || "") + (localStorage.getItem(CUSTOM_IMAGES_KEY) || "");
-    const kb = (new Blob([raw]).size / 1024).toFixed(1);
-    const customCount = Object.keys(customImages).length;
-    document.getElementById("storageNote").textContent =
-      `本機已儲存約 ${kb} KB（擁有紀錄 + ${customCount} 張自訂覆蓋圖；其餘預設讀取 ${IMAGE_BASE_DIR}/*.${IMAGE_EXT}）`;
+    localStorage.setItem(OWNED_KEY, JSON.stringify([...ownedSet]));
   }
 
   function toggleCard(id) {
@@ -353,78 +284,15 @@
     render();
   }
 
-  function openImagePicker(event, id) {
-    event.stopPropagation();
-    pendingImageCardId = id;
-    document.getElementById("cardImageInput").value = "";
-    document.getElementById("cardImageInput").click();
-  }
-
-  function clearCardImage(event, id) {
-    event.stopPropagation();
-    if (!customImages[id]) return;
-    delete customImages[id];
-    save();
-    render();
-  }
-
-  function resetCustomImages() {
-    if (!Object.keys(customImages).length) {
-      alert("目前沒有自訂覆蓋圖。");
-      return;
-    }
-    if (!confirm("確定要清除所有本機自訂換圖，改回預設的 images/ 卡圖嗎？")) return;
-    customImages = {};
-    save();
-    render();
-  }
-
-  function compressImageToDataUrl(file, maxWidth = 480, quality = 0.78) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const img = new Image();
-        img.onload = () => {
-          const scale = Math.min(1, maxWidth / img.width);
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(img.width * scale);
-          canvas.height = Math.round(img.height * scale);
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL("image/webp", quality));
-        };
-        img.onerror = reject;
-        img.src = reader.result;
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  }
-
-  document.getElementById("cardImageInput").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !pendingImageCardId) return;
-    try {
-      const dataUrl = await compressImageToDataUrl(file);
-      customImages[pendingImageCardId] = dataUrl;
-      save();
-      render();
-    } catch (err) {
-      alert("圖片處理失敗，請換一張圖片再試。");
-    } finally {
-      pendingImageCardId = null;
-    }
-  });
-
   function updateStats() {
-    const total = cardsData.length;
-    const ownedTotal = cardsData.filter(c => ownedSet.has(c.id)).length;
+    const total = CARDS.length;
+    const ownedTotal = CARDS.filter(c => ownedSet.has(c.id)).length;
     const pct = total ? Math.round((ownedTotal / total) * 100) : 0;
 
-    const alphaCards = cardsData.filter(c => c.form === "阿爾法獸");
+    const alphaCards = CARDS.filter(c => c.form === "阿爾法獸");
     const alphaOwned = alphaCards.filter(c => ownedSet.has(c.id)).length;
 
-    const ouryukenCards = cardsData.filter(c => c.form === "王龍劍");
+    const ouryukenCards = CARDS.filter(c => c.form === "王龍劍");
     const ouryukenOwned = ouryukenCards.filter(c => ownedSet.has(c.id)).length;
 
     document.getElementById("totalStats").textContent = `${ownedTotal} / ${total} (${pct}%)`;
@@ -436,16 +304,25 @@
   function renderFallbackImg(imgEl, cardNo, rarity) {
     const box = imgEl.parentElement;
     if (!box) return;
-    box.innerHTML = `<div style="font-weight:bold; color:#eab308;">${escapeAttr(cardNo)}</div><div style="font-size:0.75rem; color:#6b7280; margin-top:4px;">${escapeAttr(rarity)}</div>`;
+    box.innerHTML = "";
+    const noEl = document.createElement("div");
+    noEl.style.fontWeight = "bold";
+    noEl.style.color = "#eab308";
+    noEl.textContent = cardNo;
+    const rarityEl = document.createElement("div");
+    rarityEl.style.fontSize = "0.75rem";
+    rarityEl.style.color = "#6b7280";
+    rarityEl.style.marginTop = "4px";
+    rarityEl.textContent = rarity;
+    box.append(noEl, rarityEl);
   }
 
   function render() {
     updateStats();
-    updateStorageNote();
     const grid = document.getElementById("cardGrid");
     grid.innerHTML = "";
 
-    const filtered = cardsData.filter(card => {
+    const filtered = CARDS.filter(card => {
       const isOwned = ownedSet.has(card.id);
       if (currentForm !== "ALL" && card.form !== currentForm) return false;
       if (currentStatus === "OWNED" && !isOwned) return false;
@@ -469,15 +346,21 @@
 
       const badgeRow = document.createElement("div");
       badgeRow.className = "badge-row";
-      badgeRow.innerHTML = `
-        <span class="badge ${card.form === "王龍劍" ? "ouryuken" : "alphamon"}">${escapeAttr(card.form)}</span>
-        <span class="status-tag">${isOwned ? "✓ 已擁有" : "未擁有"}</span>
-      `;
+
+      const badge = document.createElement("span");
+      badge.className = `badge ${card.form === "王龍劍" ? "ouryuken" : "alphamon"}`;
+      badge.textContent = card.form;
+
+      const status = document.createElement("span");
+      status.className = "status-tag";
+      status.textContent = isOwned ? "✓ 已擁有" : "未擁有";
+
+      badgeRow.append(badge, status);
 
       const imgBox = document.createElement("div");
       imgBox.className = "card-img-placeholder";
       const img = document.createElement("img");
-      img.src = card.image;
+      img.src = `${IMAGE_BASE_DIR}/${card.id}.${IMAGE_EXT}`;
       img.alt = card.name;
       img.loading = "lazy";
       img.onerror = () => renderFallbackImg(img, card.cardNo, card.rarity);
@@ -491,24 +374,7 @@
       metaEl.className = "card-meta";
       metaEl.textContent = `${card.cardNo} · ${card.rarity} · ${card.set}`;
 
-      const actionsEl = document.createElement("div");
-      actionsEl.className = "card-actions";
-
-      const pickBtn = document.createElement("button");
-      pickBtn.className = "mini-btn";
-      pickBtn.textContent = card.isCustomImage ? "換圖" : "存圖";
-      pickBtn.onclick = (e) => openImagePicker(e, card.id);
-      actionsEl.appendChild(pickBtn);
-
-      if (card.isCustomImage) {
-        const clearBtn = document.createElement("button");
-        clearBtn.className = "mini-btn";
-        clearBtn.textContent = "還原";
-        clearBtn.onclick = (e) => clearCardImage(e, card.id);
-        actionsEl.appendChild(clearBtn);
-      }
-
-      div.append(badgeRow, imgBox, titleEl, metaEl, actionsEl);
+      div.append(badgeRow, imgBox, titleEl, metaEl);
       grid.appendChild(div);
     });
   }
@@ -537,7 +403,7 @@
   });
 
   function copyMissingList() {
-    const missing = cardsData
+    const missing = CARDS
       .filter(c => !ownedSet.has(c.id))
       .map(c => `${c.cardNo} ${c.name} [${c.set}]`);
     if (missing.length === 0) {
@@ -550,18 +416,17 @@
     });
   }
 
-  function exportFullBackup() {
+  function exportBackup() {
     const payload = {
-      version: 3,
+      version: 4,
       exportedAt: new Date().toISOString(),
-      owned: [...ownedSet],
-      customImages
+      owned: [...ownedSet]
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "dtcg-alphamon-backup.json";
+    a.download = "dtcg-alphamon-progress.json";
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -576,24 +441,15 @@
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      if (Array.isArray(data.owned)) ownedSet = new Set(data.owned);
-
-      if (data.customImages && typeof data.customImages === "object") {
-        customImages = data.customImages;
-      } else if (Array.isArray(data.cards)) {
-        // 相容舊版 v2 備份
-        customImages = {};
-        data.cards.forEach(c => {
-          if (c && c.id && typeof c.image === "string" && c.image.startsWith("data:")) {
-            customImages[c.id] = c.image;
-          }
-        });
+      if (Array.isArray(data.owned)) {
+        ownedSet = new Set(data.owned);
+        save();
+        render();
+        alert("進度備份匯入成功！");
+      } else {
+        alert("備份檔中找不到擁有進度資料。");
       }
-
-      save();
-      render();
-      alert("備份匯入成功！");
-    } catch (err) {
+    } catch {
       alert("備份檔格式錯誤，無法匯入。");
     }
   });
